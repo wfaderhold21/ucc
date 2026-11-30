@@ -98,6 +98,9 @@ typedef struct ucc_base_context_params {
     ucc_thread_mode_t    thread_mode;
     const char          *prefix;
     ucc_context_t       *context;
+    uint64_t            *ext_adopted; /* out: components OR in bit i when they adopt
+                                         resources[i]; NULL if ext resources are
+                                         disabled */
 } ucc_base_context_params_t;
 
 typedef struct ucc_base_context {

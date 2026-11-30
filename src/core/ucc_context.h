@@ -84,6 +84,11 @@ typedef struct ucc_context {
     uint64_t                 cl_flags;
     ucc_tl_team_t           *service_team;
     int32_t                  throttle_progress;
+/**
+ *  bit i is set when resources[i] of the ext_resources passed to
+ *  ucc_context_create was adopted by at least one component
+ */
+    uint64_t                 ext_adopted;
 } ucc_context_t;
 
 typedef struct ucc_context_config {
@@ -98,6 +103,7 @@ typedef struct ucc_context_config {
     uint32_t                  lock_free_progress_q;
     uint32_t                  internal_oob;
     uint32_t                  throttle_progress;
+    uint32_t                  ext_resources_enable;
     ucs_config_names_array_t  net_devices;
     unsigned long             node_local_id;
 } ucc_context_config_t;

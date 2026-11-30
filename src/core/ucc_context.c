@@ -62,6 +62,12 @@ static ucc_config_field_t ucc_context_config_table[] = {
      "parameter will be affected. The parameter is only supported by UCX TL.",
      ucc_offsetof(ucc_context_config_t, net_devices), UCC_CONFIG_TYPE_STRING_ARRAY},
 
+    {"EXT_RESOURCES", "n",
+     "Allow components to adopt application-provided resources passed via\n"
+     "ucc_context_params_t.ext_resources (e.g. a shared UCX context).\n"
+     "When 'n' the resources are ignored and UCC behaves as if they were not passed.",
+     ucc_offsetof(ucc_context_config_t, ext_resources_enable), UCC_CONFIG_TYPE_BOOL},
+
     {"NODE_LOCAL_ID", "auto",
      "An optimization hint for the local identifier on a single node.\n"
      " 'auto' : do not set the hint\n"
@@ -380,6 +386,45 @@ static inline void ucc_copy_context_params(ucc_context_params_t *dst,
     UCC_COPY_PARAM_BY_FIELD(dst, src, UCC_CONTEXT_PARAM_FIELD_SYNC_TYPE,
                             sync_type);
     UCC_COPY_PARAM_BY_FIELD(dst, src, UCC_CONTEXT_PARAM_FIELD_MEM_PARAMS, mem_params);
+    UCC_COPY_PARAM_BY_FIELD(dst, src, UCC_CONTEXT_PARAM_FIELD_EXT_RESOURCES,
+                            ext_resources);
+}
+
+static ucc_status_t
+ucc_context_ext_resources_check(const ucc_context_params_t *p)
+{
+    const ucc_ext_resources_t *ext = &p->ext_resources;
+    int                        i;
+
+    if (! (p->mask & UCC_CONTEXT_PARAM_FIELD_EXT_RESOURCES)) {
+        return UCC_OK;
+    }
+
+    if (ext->n_resources > UCC_EXT_RESOURCES_MAX) {
+        ucc_error("ext resources: n_resources %u exceeds max %d",
+                  ext->n_resources, UCC_EXT_RESOURCES_MAX);
+        return UCC_ERR_INVALID_PARAM;
+    }
+
+    if ((ext->n_resources > 0) && (NULL == ext->resources)) {
+        ucc_error("ext resources: resources is NULL with n_resources %u",
+                  ext->n_resources);
+        return UCC_ERR_INVALID_PARAM;
+    }
+
+    for (i = 0; i < (int) ext->n_resources; i++) {
+        if (NULL == ext->resources[i].transport) {
+            ucc_error("ext resource %d: transport is NULL", i);
+            return UCC_ERR_INVALID_PARAM;
+        }
+        if (NULL == ext->resources[i].desc) {
+            ucc_error("ext resource %d (%s): desc is NULL", i,
+                      ext->resources[i].transport);
+            return UCC_ERR_INVALID_PARAM;
+        }
+    }
+
+    return UCC_OK;
 }
 
 static ucc_status_t ucc_create_tl_contexts(ucc_context_t *ctx,
@@ -909,6 +954,31 @@ ucc_status_t ucc_context_create_proc_info(
     ucc_list_head_init(&ctx->progress_list);
     ucc_copy_context_params(&ctx->params, params);
     ucc_copy_context_params(&b_params.params, params);
+    ctx->ext_adopted     = 0;
+    b_params.ext_adopted = NULL;
+    if (params->mask & UCC_CONTEXT_PARAM_FIELD_EXT_RESOURCES) {
+        status = ucc_context_ext_resources_check(params);
+        if (UCC_OK != status) {
+            goto error_ctx;
+        }
+        if (config->ext_resources_enable) {
+            b_params.ext_adopted = &ctx->ext_adopted;
+        } else {
+            for (i = 0; i < params->ext_resources.n_resources; i++) {
+                if (params->ext_resources.resources[i].flags &
+                    UCC_EXT_RESOURCE_FLAG_REQUIRED) {
+                    ucc_error("ext resource %d (%s) is REQUIRED but "
+                              "UCC_EXT_RESOURCES=n", (int)i,
+                              params->ext_resources.resources[i].transport);
+                    status = UCC_ERR_NOT_SUPPORTED;
+                    goto error_ctx;
+                }
+            }
+            ucc_debug("ignoring %u ext resources: UCC_EXT_RESOURCES=n",
+                      params->ext_resources.n_resources);
+            b_params.params.mask &= ~UCC_CONTEXT_PARAM_FIELD_EXT_RESOURCES;
+        }
+    }
     b_params.context           = ctx;
     b_params.estimated_num_eps = config->estimated_num_eps;
     b_params.estimated_num_ppn = config->estimated_num_ppn;
@@ -1070,6 +1140,21 @@ ucc_status_t ucc_context_create_proc_info(
         goto error_ctx;
     }
 
+    if (b_params.ext_adopted) {
+        for (i = 0; i < params->ext_resources.n_resources; i++) {
+            if ((params->ext_resources.resources[i].flags &
+                 UCC_EXT_RESOURCE_FLAG_REQUIRED) &&
+                ! (ctx->ext_adopted & UCC_BIT(i))) {
+                ucc_error("REQUIRED ext resource %d (%s type %u) not adopted",
+                          (int)i, params->ext_resources.resources[i].transport,
+                          params->ext_resources.resources[i].type);
+                status = UCC_ERR_NOT_SUPPORTED;
+                goto error_ctx_create;
+            }
+        }
+        ucc_info("ext resources adopted mask 0x%lx", ctx->ext_adopted);
+    }
+
     /* Initialize ctx thread mode:
        if context is EXCLUSIVE then thread_mode is always SINGLE,
        otherwise it is  inherited from lib */
@@ -1181,6 +1266,12 @@ ucc_status_t ucc_context_create_proc_info(
               params->mask & UCC_CONTEXT_PARAM_FIELD_OOB ? "true" : "false",
               config->estimated_num_eps,
               config->estimated_num_ppn);
+    /* The application only guarantees the resource array and the descriptors
+       to be valid during ucc_context_create: components copied what they
+       need, so drop the stored pointers here. */
+    ctx->params.mask &= ~UCC_CONTEXT_PARAM_FIELD_EXT_RESOURCES;
+    ctx->params.ext_resources.resources   = NULL;
+    ctx->params.ext_resources.n_resources = 0;
     *context = ctx;
     return UCC_OK;
 
@@ -1507,6 +1598,10 @@ ucc_status_t ucc_context_get_attr(
             }
         }
         context_attr->global_work_buffer_size = max_buffer_size;
+    }
+
+    if (context_attr->mask & UCC_CONTEXT_ATTR_FIELD_EXT_RESOURCES_ADOPTED) {
+        context_attr->ext_resources_adopted = context->ext_adopted;
     }
 
     return status;
