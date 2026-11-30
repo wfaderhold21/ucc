@@ -20,6 +20,15 @@ UccProcess::UccProcess(int _job_rank, const ucc_lib_params_t &lib_params,
 
     job_rank   = _job_rank;
     ctx_params = _ctx_params;
+#ifdef HAVE_UCX
+    ext_ucp_ctx   = NULL;
+    ext_onesided  = false;
+    job           = NULL;
+    for (int i = 0; i < UCC_TEST_N_MEM_SEGMENTS; i++) {
+        ext_memh[i]   = NULL;
+        ext_packed[i] = NULL;
+    }
+#endif
     status     = ucc_lib_config_read(NULL, NULL, &lib_config);
     if (status != UCC_OK) {
         err_msg << "ucc_lib_config_read failed";
@@ -41,6 +50,23 @@ exit_err:
 UccProcess::~UccProcess()
 {
     EXPECT_EQ(UCC_OK, ucc_context_destroy(ctx_h));
+#ifdef HAVE_UCX
+    if (ext_ucp_ctx) {
+        /* the UCC context must be gone before the shared UCX objects go */
+        for (auto i = 0; i < UCC_TEST_N_MEM_SEGMENTS; i++) {
+            if (ext_packed[i]) {
+                ucp_rkey_buffer_release(ext_packed[i]);
+                ext_packed[i] = NULL;
+            }
+            if (ext_memh[i]) {
+                ucp_mem_unmap(ext_ucp_ctx, ext_memh[i]);
+                ext_memh[i] = NULL;
+            }
+        }
+        ucp_cleanup(ext_ucp_ctx);
+        ext_ucp_ctx = NULL;
+    }
+#endif
     EXPECT_EQ(UCC_OK, ucc_finalize(lib_h));
     if (ctx_params.mask & UCC_CONTEXT_PARAM_FIELD_MEM_PARAMS) {
         for (auto i = 0; i < UCC_TEST_N_MEM_SEGMENTS; i++) {
@@ -271,8 +297,9 @@ UccTeam::~UccTeam()
     destroy_team();
 }
 
-UccJob::UccJob(int _n_procs, ucc_job_ctx_mode_t _ctx_mode, ucc_job_env_t vars) :
-    ta(_n_procs), n_procs(_n_procs), ctx_mode(_ctx_mode)
+UccJob::UccJob(int _n_procs, ucc_job_ctx_mode_t _ctx_mode, ucc_job_env_t vars,
+               const UccExtUcxOpts *_ext_opts) :
+    ta(_n_procs), ext_opts(_ext_opts), n_procs(_n_procs), ctx_mode(_ctx_mode)
 
 {
     ucc_job_env_t env_bkp;
@@ -288,6 +315,12 @@ UccJob::UccJob(int _n_procs, ucc_job_ctx_mode_t _ctx_mode, ucc_job_env_t vars) :
     /* GDR is temporarily disabled due to known issue that may result
        in a hang in the destruction flow */
     vars.push_back({"UCX_IB_GPU_DIRECT_RDMA", "no"});
+    if ((ctx_mode == UCC_JOB_CTX_GLOBAL_EXT_UCX) ||
+        (ctx_mode == UCC_JOB_CTX_GLOBAL_EXT_UCX_ONESIDED)) {
+        /* without the knob UCC must ignore the resources entirely */
+        vars.push_back({"UCC_EXT_RESOURCES",
+                        (NULL != ext_opts && ! ext_opts->set_knob) ? "n" : "y"});
+    }
 
     for (auto &v : vars) {
         var = std::getenv(v.first.c_str());
@@ -304,6 +337,10 @@ UccJob::UccJob(int _n_procs, ucc_job_ctx_mode_t _ctx_mode, ucc_job_env_t vars) :
     }
     for (int i = 0; i < n_procs; i++) {
         procs.push_back(std::make_shared<UccProcess>(i));
+#ifdef HAVE_UCX
+        /* lets the ext ucx resolver reach its peers */
+        procs[i]->job = this;
+#endif
     }
 
     create_context();
@@ -487,13 +524,218 @@ exit_err:
     throw std::runtime_error(err_msg.str());
 }
 
+#ifdef HAVE_UCX
+/* Application-side resolver: maps (peer, local VA) to (remote VA, packed
+   rkey) using the registrations the application made itself. All procs of a
+   job are threads of one process, so peer state can be read directly. */
+static ucc_status_t ext_ucx_remote_key(void *arg, uint64_t ctx_ep,
+                                       const void *local_va,
+                                       uint64_t *remote_va,
+                                       const void **packed_rkey,
+                                       uint32_t *segment_id)
+{
+    UccProcess *my   = (UccProcess *)arg;
+    UccProcess *peer;
+
+    if ((NULL == my) || (NULL == my->job) ||
+        (ctx_ep >= my->job->procs.size())) {
+        return UCC_ERR_NOT_FOUND;
+    }
+    peer = my->job->procs[ctx_ep].get();
+
+    for (int i = 0; i < UCC_TEST_N_MEM_SEGMENTS; i++) {
+        char *base = (char *)my->onesided_buf[i];
+
+        if ((NULL == base) || (NULL == peer->onesided_buf[i]) ||
+            (NULL == peer->ext_packed[i])) {
+            continue;
+        }
+        if (((const char *)local_va >= base) &&
+            ((const char *)local_va < base + UCC_TEST_MEM_SEGMENT_SIZE)) {
+            *remote_va   = (uint64_t)((char *)peer->onesided_buf[i] +
+                                      ((const char *)local_va - base));
+            *packed_rkey = peer->ext_packed[i];
+            *segment_id  = (uint32_t)i;
+            return UCC_OK;
+        }
+    }
+    return UCC_ERR_NOT_FOUND;
+}
+
+void proc_context_create_ext_ucx(UccProcess_h proc, int id,
+                                 ThreadAllgather *ta,
+                                 const UccExtUcxOpts &opts)
+{
+    ucc_status_t               status;
+    ucc_context_config_h       ctx_config;
+    std::stringstream          err_msg;
+    ucc_mem_map_t              map[UCC_TEST_N_MEM_SEGMENTS];
+    ucc_ext_ucx_context_t      ucx_ctx_desc;
+    ucc_ext_ucx_mem_resolver_t resolver;
+    ucc_ext_resource_t         resources[2];
+    int                        n_resources;
+    uint64_t                   features;
+    bool                       onesided;
+    size_t                     ctx_ds, res_ds, rkey_size;
+    ucp_config_t              *ucp_config;
+    ucp_params_t               ucp_params;
+    ucp_mem_map_params_t       mem_params;
+
+    /* NB: no initializers above - the error path jumps forward past them. */
+
+    onesided = opts.onesided;
+    features = opts.features ? opts.features : (uint64_t)(UCP_FEATURE_TAG |
+                                                          UCP_FEATURE_RMA |
+                                                          UCP_FEATURE_AMO64);
+    ctx_ds   = opts.ctx_desc_size ? opts.ctx_desc_size :
+                                    sizeof(ucc_ext_ucx_context_t);
+    res_ds   = opts.resolver_desc_size ? opts.resolver_desc_size :
+                                         sizeof(ucc_ext_ucx_mem_resolver_t);
+
+    status = ucc_context_config_read(proc->lib_h, NULL, &ctx_config);
+    if (status != UCC_OK) {
+        err_msg << "ucc_context_config_read failed";
+        goto exit_err;
+    }
+
+    /* 1. the application creates the shared ucp_context */
+    memset(&ucp_params, 0, sizeof(ucp_params));
+    if (UCS_OK != ucp_config_read(NULL, NULL, &ucp_config)) {
+        ucp_config = NULL;
+        status     = UCC_ERR_NO_RESOURCE;
+        err_msg   << "ucp_config_read failed";
+        goto exit_err;
+    }
+    ucp_params.field_mask        = UCP_PARAM_FIELD_FEATURES |
+                                   UCP_PARAM_FIELD_MT_WORKERS_SHARED;
+    ucp_params.features          = features;
+    ucp_params.mt_workers_shared = 1;
+    if (UCS_OK != ucp_init(&ucp_params, ucp_config, &proc->ext_ucp_ctx)) {
+        ucp_config_release(ucp_config);
+        status   = UCC_ERR_NO_RESOURCE;
+        err_msg << "ucp_init failed";
+        goto exit_err;
+    }
+    ucp_config_release(ucp_config);
+
+    /* 2. register what the collective will use, exactly like OSHMEM does */
+    if (onesided) {
+        for (auto i = 0; i < UCC_TEST_N_MEM_SEGMENTS; i++) {
+            proc->onesided_buf[i] =
+                ucc_calloc(UCC_TEST_MEM_SEGMENT_SIZE, 1, "onesided_buffer");
+            EXPECT_NE(proc->onesided_buf[i], nullptr);
+            map[i].address = proc->onesided_buf[i];
+            map[i].len     = UCC_TEST_MEM_SEGMENT_SIZE;
+
+            memset(&mem_params, 0, sizeof(mem_params));
+            mem_params.field_mask = UCP_MEM_MAP_PARAM_FIELD_ADDRESS |
+                                    UCP_MEM_MAP_PARAM_FIELD_LENGTH;
+            mem_params.address    = proc->onesided_buf[i];
+            mem_params.length     = UCC_TEST_MEM_SEGMENT_SIZE;
+            if (UCS_OK != ucp_mem_map(proc->ext_ucp_ctx, &mem_params,
+                                      &proc->ext_memh[i])) {
+                status   = UCC_ERR_NO_RESOURCE;
+                err_msg << "ucp_mem_map failed";
+                goto exit_err;
+            }
+            rkey_size = 0;
+            if (UCS_OK != ucp_rkey_pack(proc->ext_ucp_ctx, proc->ext_memh[i],
+                                        &proc->ext_packed[i], &rkey_size)) {
+                status   = UCC_ERR_NO_RESOURCE;
+                err_msg << "ucp_rkey_pack failed";
+                goto exit_err;
+            }
+        }
+    }
+
+    /* 3. offer the resources to UCC. They are stack variables on purpose:
+       only the create call is allowed to look at them. */
+    n_resources                      = 0;
+    memset(&ucx_ctx_desc, 0, sizeof(ucx_ctx_desc));
+    ucx_ctx_desc.ucp_context         = proc->ext_ucp_ctx;
+    ucx_ctx_desc.ucp_features        = features;
+    ucx_ctx_desc.flags               = UCC_EXT_UCX_CTX_FLAG_MT_WORKERS_SHARED;
+    if (opts.pass_context) {
+        resources[n_resources].transport = UCC_EXT_TRANSPORT_UCX;
+        resources[n_resources].type      = UCC_EXT_UCX_CONTEXT;
+        resources[n_resources].flags     = 0;
+        resources[n_resources].desc      = &ucx_ctx_desc;
+        resources[n_resources].desc_size = ctx_ds;
+        n_resources++;
+    }
+
+    if (onesided && opts.pass_resolver) {
+        memset(&resolver, 0, sizeof(resolver));
+        resolver.remote_key          = ext_ucx_remote_key;
+        resolver.arg                 = proc.get();
+        resolver.n_segments          = UCC_TEST_N_MEM_SEGMENTS;
+        resources[n_resources].transport = UCC_EXT_TRANSPORT_UCX;
+        resources[n_resources].type      = UCC_EXT_UCX_MEM_RESOLVER;
+        resources[n_resources].flags     = 0;
+        resources[n_resources].desc      = &resolver;
+        resources[n_resources].desc_size = res_ds;
+        n_resources++;
+    }
+
+    /* 4. create the context */
+    proc->ctx_params.mask = UCC_CONTEXT_PARAM_FIELD_OOB;
+    proc->ctx_params.oob.allgather = thread_allgather_start;
+    proc->ctx_params.oob.req_test  = thread_allgather_req_test;
+    proc->ctx_params.oob.req_free  = thread_allgather_req_free;
+    proc->ctx_params.oob.coll_info = (void *)&ta->reqs[id];
+    proc->ctx_params.oob.n_oob_eps = ta->n_procs;
+    proc->ctx_params.oob.oob_ep    = id;
+    if (onesided) {
+        /* pass mem_params as well: that is what OSHMEM does today, and it
+           must not lead to a second registration once the resolver is
+           adopted */
+        proc->ctx_params.mask |= UCC_CONTEXT_PARAM_FIELD_MEM_PARAMS;
+        proc->ctx_params.mem_params.segments   = map;
+        proc->ctx_params.mem_params.n_segments = UCC_TEST_N_MEM_SEGMENTS;
+    }
+    proc->ctx_params.mask |= UCC_CONTEXT_PARAM_FIELD_EXT_RESOURCES;
+    proc->ctx_params.ext_resources.resources   = resources;
+    proc->ctx_params.ext_resources.n_resources = n_resources;
+    proc->ext_onesided                         = onesided;
+    status = ucc_context_create(proc->lib_h, &proc->ctx_params, ctx_config,
+                                &proc->ctx_h);
+    ucc_context_config_release(ctx_config);
+    if (status != UCC_OK) {
+        err_msg << "ucc_context_create for ext ucx context failed";
+        goto exit_err;
+    }
+    return;
+
+exit_err:
+    err_msg << ": " << ucc_status_string(status) << " (" << status << ")";
+    throw std::runtime_error(err_msg.str());
+}
+#endif /* HAVE_UCX */
+
 void UccJob::create_context()
 {
     std::vector<std::thread> workers;
+#ifdef HAVE_UCX
+    UccExtUcxOpts            ext;
+
+    if (NULL != ext_opts) {
+        ext = *ext_opts;
+    }
+    if (ctx_mode == UCC_JOB_CTX_GLOBAL_EXT_UCX_ONESIDED) {
+        ext.onesided = true;
+    }
+#endif
     for (auto i = 0; i < procs.size(); i++) {
         if (ctx_mode == UCC_JOB_CTX_GLOBAL_ONESIDED) {
             workers.push_back(
                 std::thread(proc_context_create_mem_params, procs[i], i, &ta));
+#ifdef HAVE_UCX
+        } else if ((ctx_mode == UCC_JOB_CTX_GLOBAL_EXT_UCX) ||
+                   (ctx_mode == UCC_JOB_CTX_GLOBAL_EXT_UCX_ONESIDED)) {
+            workers.push_back(
+                std::thread(proc_context_create_ext_ucx, procs[i], i, &ta,
+                            std::cref(ext)));
+#endif
         } else {
             workers.push_back(std::thread(proc_context_create, procs[i], i, &ta,
                                           ctx_mode == UCC_JOB_CTX_GLOBAL));

@@ -21,6 +21,16 @@ extern "C" {
 #include <atomic>
 #include <string>
 
+#ifdef HAVE_UCX
+#include <ucp/api/ucp.h>
+#include <ucc/api/ucc_ext_ucx.h>
+#endif
+
+#define UCC_TEST_N_MEM_SEGMENTS   3
+#define UCC_TEST_MEM_SEGMENT_SIZE (1 << 20)
+
+class UccJob;
+
 typedef struct {
     ucc_mc_buffer_header_t *dst_mc_header;
     ucc_mc_buffer_header_t *src_mc_header;
@@ -140,6 +150,16 @@ public:
     ucc_context_h        ctx_h;
     void *               onesided_buf[3];
     int                  job_rank;
+#ifdef HAVE_UCX
+    /* Application-owned UCX resources for the EXT_UCX job modes. All procs of
+       a job are threads of one process, so the resolver callback can read the
+       peer buffers directly through the job back-pointer. */
+    ucp_context_h        ext_ucp_ctx;
+    ucp_mem_h            ext_memh[UCC_TEST_N_MEM_SEGMENTS];
+    void *               ext_packed[UCC_TEST_N_MEM_SEGMENTS];
+    UccJob *             job;
+    bool                 ext_onesided;
+#endif
     UccProcess(int _job_rank,
                const ucc_lib_params_t &lp = default_lib_params,
                const ucc_context_params_t &cp = default_ctx_params);
@@ -192,17 +212,36 @@ public:
 typedef std::shared_ptr<UccTeam> UccTeam_h;
 typedef std::pair<std::string, std::string> ucc_env_var_t;
 typedef std::vector<ucc_env_var_t> ucc_job_env_t;
+/* How the "application" behaves in the EXT_UCX job modes. The defaults model
+   a well behaved application: a context with the features UCC needs, and a
+   memory resolver that covers the one-sided buffers. */
+struct UccExtUcxOpts {
+    bool     onesided;
+    bool     pass_context;
+    bool     pass_resolver;
+    bool     set_knob; /*< export UCC_EXT_RESOURCES=y for the job */
+    uint64_t features; /*< UCP_FEATURE_* to create the app context with,
+                            0 => TAG | RMA | AMO64 */
+    size_t   ctx_desc_size;      /*< 0 => sizeof(ucc_ext_ucx_context_t) */
+    size_t   resolver_desc_size; /*< 0 => sizeof(ucc_ext_ucx_mem_resolver_t) */
+    UccExtUcxOpts() : onesided(false), pass_context(true), pass_resolver(true),
+                      set_knob(true), features(0), ctx_desc_size(0),
+                      resolver_desc_size(0) {}
+};
 /* UccJob - environent that has n_procs processes.
    Multiple UccTeams can be created from UccJob */
 class UccJob {
     static UccJob* staticUccJob;
     static std::vector<UccTeam_h> staticTeams;
     ThreadAllgather ta;
+    const UccExtUcxOpts *ext_opts;
 public:
     typedef enum {
         UCC_JOB_CTX_LOCAL,
         UCC_JOB_CTX_GLOBAL, /*< ucc ctx create with OOB */
-        UCC_JOB_CTX_GLOBAL_ONESIDED
+        UCC_JOB_CTX_GLOBAL_ONESIDED,
+        UCC_JOB_CTX_GLOBAL_EXT_UCX, /*< OOB + borrowed application ucp_context */
+        UCC_JOB_CTX_GLOBAL_EXT_UCX_ONESIDED /*< the above + app mem resolver */
     } ucc_job_ctx_mode_t;
     static const int nStaticTeams     = 5;
     static const int staticUccJobSize = 16;
@@ -212,7 +251,8 @@ public:
     static const std::vector<UccTeam_h> &getStaticTeams();
     int n_procs;
     UccJob(int _n_procs = 2, ucc_job_ctx_mode_t _ctx_mode = UCC_JOB_CTX_GLOBAL,
-           ucc_job_env_t vars = ucc_job_env_t());
+           ucc_job_env_t vars = ucc_job_env_t(),
+           const UccExtUcxOpts *_ext_opts = NULL);
     ~UccJob();
     std::vector<UccProcess_h> procs;
     UccTeam_h create_team(int n_procs, bool use_team_ep_map = false,
@@ -265,9 +305,6 @@ void clear_buffer(void *_buf, size_t size, ucc_memory_type_t mt, uint8_t value);
         UCC_DT_UINT128, UCC_DT_FLOAT16, UCC_DT_FLOAT32, UCC_DT_FLOAT64,        \
         UCC_DT_BFLOAT16, UCC_DT_FLOAT128, UCC_DT_FLOAT32_COMPLEX,              \
         UCC_DT_FLOAT64_COMPLEX, UCC_DT_FLOAT128_COMPLEX)
-
-#define UCC_TEST_N_MEM_SEGMENTS   3
-#define UCC_TEST_MEM_SEGMENT_SIZE (1 << 20)
 
 bool tl_self_available();
 #endif
