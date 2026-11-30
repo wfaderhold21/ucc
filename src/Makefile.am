@@ -44,6 +44,7 @@ nobase_dist_libucc_la_HEADERS =	\
 	ucc/api/ucc.h                   \
 	ucc/api/ucc_def.h               \
 	ucc/api/ucc_version.h           \
+	ucc/api/ucc_ext_ucx.h           \
 	ucc/api/ucc_status.h
 
 noinst_HEADERS =                       \
