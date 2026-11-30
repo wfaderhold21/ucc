@@ -856,7 +856,8 @@ enum ucc_context_params_field {
     UCC_CONTEXT_PARAM_FIELD_SYNC_TYPE         = UCC_BIT(1),
     UCC_CONTEXT_PARAM_FIELD_OOB               = UCC_BIT(2),
     UCC_CONTEXT_PARAM_FIELD_ID                = UCC_BIT(3),
-    UCC_CONTEXT_PARAM_FIELD_MEM_PARAMS        = UCC_BIT(4)
+    UCC_CONTEXT_PARAM_FIELD_MEM_PARAMS        = UCC_BIT(4),
+    UCC_CONTEXT_PARAM_FIELD_EXT_RESOURCES     = UCC_BIT(5)
 };
 
 /**
@@ -868,7 +869,8 @@ enum ucc_context_attr_field {
     UCC_CONTEXT_ATTR_FIELD_SYNC_TYPE          = UCC_BIT(1),
     UCC_CONTEXT_ATTR_FIELD_CTX_ADDR           = UCC_BIT(2),
     UCC_CONTEXT_ATTR_FIELD_CTX_ADDR_LEN       = UCC_BIT(3),
-    UCC_CONTEXT_ATTR_FIELD_WORK_BUFFER_SIZE   = UCC_BIT(4)
+    UCC_CONTEXT_ATTR_FIELD_WORK_BUFFER_SIZE   = UCC_BIT(4),
+    UCC_CONTEXT_ATTR_FIELD_EXT_RESOURCES_ADOPTED = UCC_BIT(5)
 };
 
 /**
@@ -916,6 +918,78 @@ typedef struct ucc_mem_map_params {
 } ucc_mem_map_params_t;
 
 /**
+ * @ingroup UCC_CONTEXT_DT
+ *
+ * @brief Maximum number of external resources that can be passed to
+ * @ref ucc_context_create in a single @ref ucc_ext_resources_t array.
+ */
+#define UCC_EXT_RESOURCES_MAX 64
+
+/**
+ * @ingroup UCC_CONTEXT_DT
+ *
+ * @brief Flags for a single external resource @ref ucc_ext_resource_t
+ */
+enum ucc_ext_resource_flags {
+    UCC_EXT_RESOURCE_FLAG_REQUIRED = UCC_BIT(0) /*!< ucc_context_create fails
+                                                    if no component adopts it */
+};
+
+/**
+ * @ingroup UCC_CONTEXT_DT
+ *
+ * @brief A single application-provided (external) resource offered to UCC
+ *        components during @ref ucc_context_create.
+ *
+ * @ref ucc_ext_resource_t describes one resource owned by the application.
+ * The resource is interpreted only by components of the matching transport
+ * family; every other component ignores it. The meaning of @ref
+ * ucc_ext_resource_t::type and the layout of @ref ucc_ext_resource_t::desc
+ * are defined by a transport-specific header, for example @c
+ * ucc/api/ucc_ext_ucx.h for the "ucx" family.
+ *
+ * @note The resources are ignored entirely unless the UCC core config knob
+ *       UCC_EXT_RESOURCES is set to "y". When the knob is off, UCC behaves as
+ *       if no resources were passed (a resource flagged
+ *       @ref UCC_EXT_RESOURCE_FLAG_REQUIRED makes @ref ucc_context_create
+ *       fail instead).
+ *
+ * @note The memory of the resource array and of every descriptor only needs to
+ *       be valid during the @ref ucc_context_create call. Components copy what
+ *       they need.
+ *
+ * @note @ref ucc_context_create clears @ref ucc_context_params_t::ext_resources
+ *       and drops @ref UCC_CONTEXT_PARAM_FIELD_EXT_RESOURCES from @ref
+ *       ucc_context_params_t::mask before returning, so the parameters can be
+ *       reused or inspected afterwards: whether a resource was adopted comes
+ *       from @ref UCC_CONTEXT_ATTR_FIELD_EXT_RESOURCES_ADOPTED, and a caller
+ *       that wants to log what it offered has to remember that itself.
+ *
+ * @note Ownership of the resource stays with the application. UCC never
+ *       destroys an adopted resource; the application must destroy all UCC
+ *       contexts that adopted it before destroying the shared transport
+ *       object itself.
+ */
+typedef struct ucc_ext_resource {
+    const char *transport; /*!< transport family, e.g. "ucx" (see ucc_ext_<t>.h) */
+    uint32_t    type;      /*!< transport-scoped type id */
+    uint32_t    flags;     /*!< ucc_ext_resource_flags */
+    const void *desc;      /*!< typed descriptor, defined by the transport header */
+    size_t      desc_size; /*!< sizeof(descriptor) used by the caller */
+} ucc_ext_resource_t;
+
+/**
+ * @ingroup UCC_CONTEXT_DT
+ *
+ * @brief Array of application-provided resources passed to
+ *        @ref ucc_context_create via @ref ucc_context_params_t::ext_resources.
+ */
+typedef struct ucc_ext_resources {
+    const ucc_ext_resource_t *resources;   /*!< array of resources */
+    uint32_t                  n_resources; /*!< <= UCC_EXT_RESOURCES_MAX */
+} ucc_ext_resources_t;
+
+/**
  *
  *  @ingroup UCC_CONTEXT_DT
  *
@@ -944,6 +1018,7 @@ typedef struct ucc_context_params {
     ucc_context_oob_coll_t  oob;
     uint64_t                ctx_id;
     ucc_mem_map_params_t    mem_params;
+    ucc_ext_resources_t     ext_resources;
 } ucc_context_params_t;
 
 /**
@@ -972,6 +1047,7 @@ typedef struct ucc_context_attr {
     ucc_context_addr_h      ctx_addr;
     ucc_context_addr_len_t  ctx_addr_len;
     uint64_t                global_work_buffer_size;
+    uint64_t                ext_resources_adopted;
 } ucc_context_attr_t;
 
 /**
