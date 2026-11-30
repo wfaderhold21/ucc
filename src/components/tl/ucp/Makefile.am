@@ -113,6 +113,8 @@ sources =                 \
 	tl_ucp.c              \
 	tl_ucp_lib.c          \
 	tl_ucp_context.c      \
+	tl_ucp_ext.h          \
+	tl_ucp_ext.c          \
 	tl_ucp_team.c         \
 	tl_ucp_ep.h           \
 	tl_ucp_ep.c           \

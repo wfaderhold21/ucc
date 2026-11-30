@@ -12,6 +12,7 @@
 
 #include "tl_ucp_tag.h"
 #include "tl_ucp_ep.h"
+#include "tl_ucp_ext.h"
 #include "utils/ucc_compiler_def.h"
 #include "tl_ucp_task.h"
 
@@ -466,6 +467,20 @@ ucc_tl_ucp_resolve_p2p_by_va(ucc_tl_ucp_team_t *team, void *va, ucp_ep_h *ep,
     core_rank = ucc_ep_map_eval(UCC_TL_TEAM_MAP(team), peer);
     ucc_assert(UCC_TL_CORE_TEAM(team) != NULL);
     peer = ucc_get_ctx_rank(UCC_TL_CORE_TEAM(team), core_rank);
+
+    if (ctx->ext.mem.remote_key) {
+        status = ucc_tl_ucp_ext_resolve(ctx, *ep, peer, va, rva, rkey);
+        if (UCC_OK == status) {
+            /* callers below only use rva and rkey, segment is not read
+               after this function returns */
+            *segment = 0;
+            return UCC_OK;
+        }
+        if (UCC_ERR_NOT_FOUND != status) {
+            return status;
+        }
+        /* fall through: dynamic memh (dst_memh) path below */
+    }
 
     offset = ucc_get_team_ep_addr(UCC_TL_CORE_CTX(team), UCC_TL_CORE_TEAM(team),
                                   core_rank, ucc_tl_ucp.super.super.id);

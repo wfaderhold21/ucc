@@ -12,6 +12,7 @@
 #include "utils/ucc_string.h"
 #include "utils/arch/cpu.h"
 #include "tl_ucp_copy.h"
+#include "tl_ucp_ext.h"
 #include "tl_ucp_sendrecv.h"
 
 #define UCP_CHECK(function, msg, go, ctx)                                      \
@@ -191,12 +192,15 @@ UCC_CLASS_INIT_FUNC(ucc_tl_ucp_context_t,
     ucp_worker_h        ucp_worker;
     ucs_status_t        status;
     char *              prefix;
+    uint64_t            required_features;
+    int                 net_devices_all;
     char net_devices_str[MAX_NET_DEVICES_STR_LEN];
 
     UCC_CLASS_CALL_SUPER_INIT(ucc_tl_context_t, &tl_ucp_config->super,
                               params->context);
     memcpy(&self->cfg, tl_ucp_config, sizeof(*tl_ucp_config));
     self->thread_mode = params->thread_mode;
+    memset(&self->ext, 0, sizeof(self->ext));
     lib = ucc_derived_of(self->super.super.lib, ucc_tl_ucp_lib_t);
     prefix = strdup(params->prefix);
     if (!prefix) {
@@ -204,34 +208,72 @@ UCC_CLASS_INIT_FUNC(ucc_tl_ucp_context_t,
         return UCC_ERR_NO_MEMORY;
     }
     prefix[strlen(prefix) - 1] = '\0';
-    UCP_CHECK(ucp_config_read(prefix, NULL, &ucp_config),
-              "failed to read ucp configuration", err_cfg_read, self);
-    if (!tl_ucp_config->memtype_copy_enable) {
-        UCP_CHECK(ucp_config_modify(ucp_config, "MEMTYPE_COPY_ENABLE", "no"),
-                  "failed to set memtype copy enable option for UCX",
-                  err_cfg, self);
-        if (tl_ucp_config->local_copy_type == UCC_TL_UCP_LOCAL_COPY_TYPE_MC) {
-            tl_info(self->super.super.lib, "memtype copy is disabled in UCX, "
-                    "using local copy type MC might lead to deadlocks in CUDA "
-                    "applications");
-        } else if (tl_ucp_config->local_copy_type == UCC_TL_UCP_LOCAL_COPY_TYPE_EC) {
-            tl_info(self->super.super.lib, "memtype copy is disabled in UCX, "
-                    "using local copy type EC might lead to deadlocks in CUDA "
-                    "applications when CUDA kernel depends on collective "
-                    "communication and stream is not provided to the collective");
-        }
+
+    net_devices_all = ucc_config_names_array_is_all(
+        &self->super.super.ucc_context->net_devices);
+
+    /* Note: UCP_FEATURE_AM is deliberately not required. TL/UCP never posts
+       an active message (no ucp_am_* / ucp_worker_set_am_* call in UCC), and
+       an application context created for a tag-based PML does not request
+       it. The ucp_params below still request it for the context UCC creates
+       itself, which is unchanged behavior. */
+    required_features = UCP_FEATURE_TAG | UCP_FEATURE_RMA | UCP_FEATURE_AMO64;
+    if (self->cfg.exported_memory_handle) {
+        required_features |= UCP_FEATURE_EXPORTED_MEMH;
     }
 
-    if (!ucc_config_names_array_is_all(&self->super.super.ucc_context->net_devices)) {
-        ucc_status = ucc_config_names_array_to_string(
-            &self->super.super.ucc_context->net_devices, net_devices_str,
-            MAX_NET_DEVICES_STR_LEN);
-        if (UCC_OK != ucc_status) {
-            tl_error(self->super.super.lib, "failed to convert net devices to string");
-            goto err_cfg;
+    ucc_status = ucc_tl_ucp_ext_find_context(params, self, required_features,
+                                             &ucp_context);
+    if (UCC_OK != ucc_status) {
+        goto err_cfg_read;
+    }
+
+    if (NULL == ucp_context) {
+        UCP_CHECK(ucp_config_read(prefix, NULL, &ucp_config),
+                  "failed to read ucp configuration", err_cfg_read, self);
+        if (!tl_ucp_config->memtype_copy_enable) {
+            UCP_CHECK(ucp_config_modify(ucp_config, "MEMTYPE_COPY_ENABLE", "no"),
+                      "failed to set memtype copy enable option for UCX",
+                      err_cfg, self);
+            if (tl_ucp_config->local_copy_type == UCC_TL_UCP_LOCAL_COPY_TYPE_MC) {
+                tl_info(self->super.super.lib, "memtype copy is disabled in UCX, "
+                        "using local copy type MC might lead to deadlocks in CUDA "
+                        "applications");
+            } else if (tl_ucp_config->local_copy_type == UCC_TL_UCP_LOCAL_COPY_TYPE_EC) {
+                tl_info(self->super.super.lib, "memtype copy is disabled in UCX, "
+                        "using local copy type EC might lead to deadlocks in CUDA "
+                        "applications when CUDA kernel depends on collective "
+                        "communication and stream is not provided to the collective");
+            }
         }
-        UCP_CHECK(ucp_config_modify(ucp_config, "NET_DEVICES", net_devices_str),
-                  "failed to set net devices", err_cfg, self);
+
+        if (!net_devices_all) {
+            ucc_status = ucc_config_names_array_to_string(
+                &self->super.super.ucc_context->net_devices, net_devices_str,
+                MAX_NET_DEVICES_STR_LEN);
+            if (UCC_OK != ucc_status) {
+                tl_error(self->super.super.lib, "failed to convert net devices to string");
+                goto err_cfg;
+            }
+            UCP_CHECK(ucp_config_modify(ucp_config, "NET_DEVICES", net_devices_str),
+                      "failed to set net devices", err_cfg, self);
+        }
+    } else {
+        /* UCC settings that are baked into a ucp_context at ucp_init time
+           cannot be applied to a context owned by the application. Warn once
+           instead of silently ignoring them. */
+        if (!tl_ucp_config->memtype_copy_enable) {
+            tl_warn(self->super.super.lib,
+                    "external ucp_context %p: UCC_TL_UCP_MEMTYPE_COPY_ENABLE=n"
+                    " cannot be applied, memtype copy follows the application"
+                    " UCX configuration", ucp_context);
+        }
+        if (!net_devices_all) {
+            tl_warn(self->super.super.lib,
+                    "external ucp_context %p: UCC_NET_DEVICES cannot be applied,"
+                    " device selection is the one of the application context",
+                    ucp_context);
+        }
     }
 
     ucp_params.field_mask =
@@ -261,10 +303,12 @@ UCC_CLASS_INIT_FUNC(ucc_tl_ucp_context_t,
     }
 #endif
 
-    UCP_CHECK(ucp_init(&ucp_params, ucp_config, &ucp_context),
-              "failed to init ucp context", err_cfg, self);
-    ucp_config_release(ucp_config);
-    ucp_config = NULL;
+    if (NULL == ucp_context) {
+        UCP_CHECK(ucp_init(&ucp_params, ucp_config, &ucp_context),
+                  "failed to init ucp context", err_cfg, self);
+        ucp_config_release(ucp_config);
+        ucp_config = NULL;
+    }
 
     context_attr.field_mask = UCP_ATTR_FIELD_MEMORY_TYPES;
     UCP_CHECK(ucp_context_query(ucp_context, &context_attr),
@@ -347,13 +391,22 @@ UCC_CLASS_INIT_FUNC(ucc_tl_ucp_context_t,
     self->n_rinfo_segs = 0;
     self->rkeys        = NULL;
     self->n_teams      = 0;
+    ucc_tl_ucp_ext_find_mem_resolver(params, self);
     if (params->params.mask & UCC_CONTEXT_PARAM_FIELD_MEM_PARAMS &&
         params->params.mask & UCC_CONTEXT_PARAM_FIELD_OOB) {
-        ucc_status = ucc_tl_ucp_ctx_remote_populate(
-            self, params->params.mem_params, params->params.oob);
-        if (UCC_OK != ucc_status) {
-            tl_error(self->super.super.lib, "failed to gather RMA information");
-            goto err_progress_register;
+        if (NULL != self->ext.mem.remote_key) {
+            /* the application resolves (peer, local va) to (remote va, packed
+               rkey) itself, registering the same memory a second time here
+               would be pure overhead */
+            tl_debug(self->super.super.lib,
+                     "mem_params registration skipped: external mem resolver");
+        } else {
+            ucc_status = ucc_tl_ucp_ctx_remote_populate(
+                self, params->params.mem_params, params->params.oob);
+            if (UCC_OK != ucc_status) {
+                tl_error(self->super.super.lib, "failed to gather RMA information");
+                goto err_progress_register;
+            }
         }
     }
 
@@ -401,12 +454,19 @@ UCC_CLASS_INIT_FUNC(ucc_tl_ucp_context_t,
                  self->cfg.local_copy_type);
     };
 
+    if (params->ext_adopted) {
+        *params->ext_adopted |= self->ext.adopted_bits;
+    }
     tl_debug(self->super.super.lib, "initialized tl context: %p", self);
     return UCC_OK;
 
 err_ephash:
+    /* rkeys unpacked from application packed keys must be released before the
+       endpoints they were unpacked on are destroyed */
+    ucc_tl_ucp_ext_cleanup(self);
     ucc_tl_ucp_eps_cleanup(&self->worker, self);
 err_rinfo:
+    ucc_tl_ucp_ext_cleanup(self);
     if (self->remote_info) {
         ucc_tl_ucp_rinfo_destroy(self);
     }
@@ -419,7 +479,9 @@ err_mpool:
 err_thread_mode:
     ucp_worker_destroy(ucp_worker);
 err_worker_create:
-    ucp_cleanup(ucp_context);
+    if (! self->ext.ctx_borrowed) {
+        ucp_cleanup(ucp_context);
+    }
 err_cfg:
     if (ucp_config) {
         ucp_config_release(ucp_config);
@@ -468,13 +530,16 @@ static void ucc_tl_ucp_context_barrier(ucc_tl_ucp_context_t *ctx,
     ucc_free(rbuf);
 }
 
-static inline void ucc_tl_ucp_worker_cleanup(ucc_tl_ucp_worker_t worker)
+static inline void ucc_tl_ucp_worker_cleanup(ucc_tl_ucp_worker_t worker,
+                                             int destroy_context)
 {
     if (worker.worker_address) {
         ucp_worker_release_address(worker.ucp_worker, worker.worker_address);
     }
     ucp_worker_destroy(worker.ucp_worker);
-    ucp_cleanup(worker.ucp_context);
+    if (destroy_context) {
+        ucp_cleanup(worker.ucp_context);
+    }
 }
 
 UCC_CLASS_CLEANUP_FUNC(ucc_tl_ucp_context_t)
@@ -483,6 +548,8 @@ UCC_CLASS_CLEANUP_FUNC(ucc_tl_ucp_context_t)
     if (self->remote_info) {
         ucc_tl_ucp_rinfo_destroy(self);
     }
+    /* must run before the endpoints are destroyed below */
+    ucc_tl_ucp_ext_cleanup(self);
     ucc_context_progress_deregister(
         self->super.super.ucc_context,
         (ucc_context_progress_fn_t)ucp_worker_progress,
@@ -506,9 +573,10 @@ UCC_CLASS_CLEANUP_FUNC(ucc_tl_ucp_context_t)
         ucc_tl_ucp_context_barrier(self, &UCC_TL_CTX_OOB(self));
     }
 
-    ucc_tl_ucp_worker_cleanup(self->worker);
+    ucc_tl_ucp_worker_cleanup(self->worker, ! self->ext.ctx_borrowed);
     if (self->cfg.service_worker != 0) {
-        ucc_tl_ucp_worker_cleanup(self->service_worker);
+        /* the service worker always owns its own ucp_context */
+        ucc_tl_ucp_worker_cleanup(self->service_worker, 1);
     }
 }
 

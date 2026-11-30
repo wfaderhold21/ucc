@@ -14,6 +14,7 @@
 #include "schedule/ucc_schedule_pipelined.h"
 #include <ucp/api/ucp.h>
 #include <ucs/memory/memory_type.h>
+#include <ucc/api/ucc_ext_ucx.h>
 #include "core/ucc_service_coll.h"
 #include "coll_patterns/ring.h"
 
@@ -209,6 +210,16 @@ typedef ucc_status_t (*ucc_tl_ucp_send_nz_fn_t)(void *buffer, size_t msglen,
 
 typedef void (*ucc_tl_ucp_send_recv_counter_inc_fn_t)(uint32_t *counter);
 
+/* State for application-provided (external) resources adopted from
+   ucc_context_params_t::ext_resources. See docs/ext_resources.md. */
+typedef struct ucc_tl_ucp_ext {
+    int                         ctx_borrowed;   /* 1 => never ucp_cleanup */
+    uint64_t                    adopted_bits;   /* bits to OR into *ext_adopted */
+    ucc_ext_ucx_mem_resolver_t  mem;            /* mem.remote_key != NULL => active */
+    uint32_t                    n_eps;          /* oob n_oob_eps */
+    ucp_rkey_h                 *rkeys;          /* [n_eps * mem.n_segments] */
+} ucc_tl_ucp_ext_t;
+
 typedef struct ucc_tl_ucp_context {
     ucc_tl_context_t            super;
     ucc_tl_ucp_context_config_t cfg;
@@ -237,6 +248,7 @@ typedef struct ucc_tl_ucp_context {
         ucc_tl_ucp_copy_test_fn_t     test;
         ucc_tl_ucp_copy_finalize_fn_t finalize;
     } copy;
+    ucc_tl_ucp_ext_t            ext;
 } ucc_tl_ucp_context_t;
 UCC_CLASS_DECLARE(ucc_tl_ucp_context_t, const ucc_base_context_params_t *,
                     const ucc_base_config_t *);
