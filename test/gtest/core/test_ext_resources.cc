@@ -321,6 +321,23 @@ UCC_TEST_F(test_ext_resources, ucx_ctx_knob_off)
     run_allreduce(team);
 }
 
+/* The one-sided case: both the context and the resolver must be adopted,
+   otherwise the test below would silently run on the mem_params path. */
+UCC_TEST_F(test_ext_resources, ucx_mem_resolver_adopted)
+{
+    UccExtUcxOpts opts;
+
+    opts.onesided = true;
+    UccJob        job(4, UccJob::UCC_JOB_CTX_GLOBAL_EXT_UCX_ONESIDED,
+                      ucc_job_env_t(), &opts);
+
+    for (auto &p : job.procs) {
+        EXPECT_EQ((uint64_t) (UCC_BIT(0) | UCC_BIT(1)), proc_adopted(p));
+    }
+    UccTeam_h team = job.create_team(job.n_procs);
+    run_allreduce(team);
+}
+
 /* A resolver without an adopted context is useless and must not be adopted:
    its packed keys belong to a context UCC has no endpoint on. */
 UCC_TEST_F(test_ext_resources, ucx_mem_resolver_requires_ctx)
