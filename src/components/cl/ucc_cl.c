@@ -128,6 +128,7 @@ UCC_CLASS_INIT_FUNC(ucc_cl_context_t, const ucc_cl_context_config_t *cl_config,
     UCC_CLASS_CALL_BASE_INIT();
     self->super.lib         = &cl_config->cl_lib->super;
     self->super.ucc_context = ucc_context;
+    self->scope             = -1;
 
     if (0 == strcmp(cl_config->super.score_str, "0")) {
         return UCC_ERR_LAST;

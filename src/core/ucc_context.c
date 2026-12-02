@@ -822,8 +822,8 @@ static ucc_status_t ucc_context_create_service_team(
     t_params.params.ep            = ctx->rank;
     t_params.rank                 = ctx->rank;
     t_params.size                 = ctx->params.oob.n_oob_eps;
-    /* CORE scope id - never overlaps with CL type */
-    t_params.scope                = UCC_CL_LAST + 1;
+    /* CORE scope - never overlaps with CL scope slots */
+    t_params.scope                = UCC_TEAM_SCOPE_CORE;
     t_params.scope_id             = 0;
     t_params.id                   = 0;
     t_params.team                 = NULL;
@@ -1068,6 +1068,11 @@ ucc_status_t ucc_context_create_proc_info(
         ucc_error("no CL context created in ucc_context_create");
         status = UCC_ERR_NO_MESSAGE;
         goto error_ctx;
+    }
+
+    status = ucc_context_assign_cl_scopes(ctx);
+    if (UCC_OK != status) {
+        goto error_ctx_create;
     }
 
     /* Initialize ctx thread mode:

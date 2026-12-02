@@ -146,11 +146,17 @@ typedef struct ucc_base_context_iface {
 } ucc_base_context_iface_t;
 
 
+/* Scope value reserved for the core/service team. CL contexts get scopes
+   0..UCC_TEAM_SCOPE_MAX_CLS-1, assigned at context create (see
+   ucc_context_assign_cl_scopes). Must fit UCC_TL_UCP_SCOPE_BITS (3). */
+#define UCC_TEAM_SCOPE_CORE    7
+#define UCC_TEAM_SCOPE_MAX_CLS 7
+
 typedef struct ucc_base_team_params {
     ucc_team_params_t params;
-    int               scope; /* Scope that allocates the team. When TL team is created
-                                the scope would be a CL_TYPE. This provides a separation
-                                of teams created from different CLs with the same TL_TYPE */
+    int               scope; /* Scope that allocates the team: the owning CL
+                                context's scope slot, or UCC_TEAM_SCOPE_CORE for
+                                the core/service team */
     int               scope_id; /* The id of the base_team in the specified scope. Use case:
                                    a single CL team (e.g. basic) creates multiple TL teams
                                    of the same type (e.g. several tl_ucp teams). In this

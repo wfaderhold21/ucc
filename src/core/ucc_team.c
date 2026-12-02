@@ -245,7 +245,7 @@ static ucc_status_t ucc_team_create_service_team(ucc_context_t *context,
         }
         memcpy(&b_params, &team->bp, sizeof(ucc_base_team_params_t));
         b_params.scope =
-            UCC_CL_LAST + 1; // CORE scope id - never overlaps with CL type
+            UCC_TEAM_SCOPE_CORE; // CORE scope id - never overlaps with CL slots
         b_params.scope_id = 0;
         b_params.id       = 0;
         b_params.team     = team;

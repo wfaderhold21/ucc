@@ -84,6 +84,7 @@ typedef struct ucc_cl_context {
     ucc_base_context_t super;
     ucc_tl_context_t **tl_ctxs;
     unsigned           n_tl_ctxs;
+    int                scope; /* TL team scope slot, assigned at ctx create */
 } ucc_cl_context_t;
 UCC_CLASS_DECLARE(ucc_cl_context_t, const ucc_cl_context_config_t *,
                   ucc_context_t *);
