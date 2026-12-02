@@ -152,7 +152,7 @@ static ucc_status_t ucc_cl_lib_init(const ucc_lib_params_t *user_params,
         if (attrs[lib->n_cl_libs_opened].super.attr.thread_mode > highest_tm) {
             highest_tm = attrs[lib->n_cl_libs_opened].super.attr.thread_mode;
         }
-        if (attrs[i].super.attr.thread_mode < lowest_tm) {
+        if (attrs[lib->n_cl_libs_opened].super.attr.thread_mode < lowest_tm) {
             lowest_tm = attrs[lib->n_cl_libs_opened].super.attr.thread_mode;
         }
         lib->n_cl_libs_opened++;
