@@ -9,6 +9,7 @@
 ## New Features and Enhancements
 
 ### Core
+- Added support for vendor CL components; UCC_CLS accepts any CL name, added --with-cls configure option
 - Resolved NVML fabric symbols lazily {PR #1305}
 - Various fixes for ucc_mem_map {PR #1306}
 - Fixed mranged parameters parser {PR #1319}
