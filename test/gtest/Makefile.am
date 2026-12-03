@@ -77,6 +77,7 @@ gtest_SOURCES =                           \
 	core/test_mc.cc                       \
 	core/test_mc_reduce.cc                \
 	core/test_team.cc                     \
+	core/test_cl_scope.cc                 \
 	core/test_team_id_pool.cc             \
 	core/test_schedule.cc                 \
 	core/test_topo.cc                     \
