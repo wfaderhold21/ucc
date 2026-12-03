@@ -6,6 +6,7 @@
 
 #include "config.h"
 #include <stddef.h>
+#include <stdlib.h>
 #include "ucc_context.h"
 #include "components/topo/ucc_topo.h"
 #include "utils/ucc_proc_info.h"
@@ -866,6 +867,40 @@ exit_err:
     ctx->service_ctx  = NULL;
     ctx->service_team = NULL;
     return status;
+}
+
+static int ucc_cl_ctx_name_cmp(const void *a, const void *b)
+{
+    const ucc_cl_context_t *ca = *(ucc_cl_context_t * const *)a;
+    const ucc_cl_context_t *cb = *(ucc_cl_context_t * const *)b;
+
+    return strcmp(UCC_CL_CTX_IFACE(ca)->super.name,
+                  UCC_CL_CTX_IFACE(cb)->super.name);
+}
+
+/* Assign TL team scope slots to the active CL contexts. Slots follow CL name
+   order so every rank computes the same mapping regardless of load order.
+   UCC requires the same CL set on all ranks (same as for TLs). */
+static ucc_status_t ucc_context_assign_cl_scopes(ucc_context_t *ctx)
+{
+    ucc_cl_context_t *sorted[UCC_TEAM_SCOPE_MAX_CLS];
+    unsigned          i;
+
+    if (ctx->n_cl_ctx > UCC_TEAM_SCOPE_MAX_CLS) {
+        ucc_error("too many CLs enabled: %u, max %d", ctx->n_cl_ctx,
+                  UCC_TEAM_SCOPE_MAX_CLS);
+        return UCC_ERR_INVALID_PARAM;
+    }
+    for (i = 0; i < ctx->n_cl_ctx; i++) {
+        sorted[i] = ctx->cl_ctx[i];
+    }
+    qsort(sorted, ctx->n_cl_ctx, sizeof(sorted[0]), ucc_cl_ctx_name_cmp);
+    for (i = 0; i < ctx->n_cl_ctx; i++) {
+        sorted[i]->scope = (int)i;
+        ucc_debug("cl %s: scope %u", UCC_CL_CTX_IFACE(sorted[i])->super.name,
+                  i);
+    }
+    return UCC_OK;
 }
 
 ucc_status_t ucc_context_create_proc_info(
