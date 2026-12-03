@@ -156,6 +156,7 @@ UCC_CLASS_INIT_FUNC(ucc_cl_hier_team_t, ucc_base_context_t *cl_context,
                 d->param.scope           = ctx->super.scope;
                 d->param.id              = params->id;
                 d->param.scope_id        = i;
+                d->param.flags           = UCC_BASE_TEAM_FLAG_SUBGROUP;
                 d->param.map             = hs->sbgp->map;
                 d->ctx                   = hs->tl_ctxs[t];
                 subset.myrank            = hs->sbgp->group_rank;

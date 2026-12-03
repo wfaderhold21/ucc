@@ -152,6 +152,11 @@ typedef struct ucc_base_context_iface {
 #define UCC_TEAM_SCOPE_CORE    7
 #define UCC_TEAM_SCOPE_MAX_CLS 7
 
+/* ucc_base_team_params_t.flags */
+#define UCC_BASE_TEAM_FLAG_SUBGROUP UCC_BIT(0) /* TL team is a subgroup created
+                                                  by a CL that splits the core
+                                                  team */
+
 typedef struct ucc_base_team_params {
     ucc_team_params_t params;
     int               scope; /* Scope that allocates the team: the owning CL
@@ -161,6 +166,7 @@ typedef struct ucc_base_team_params {
                                    a single CL team (e.g. basic) creates multiple TL teams
                                    of the same type (e.g. several tl_ucp teams). In this
                                    case CL would give those teams different scope_id. */
+    uint32_t          flags;    /* UCC_BASE_TEAM_FLAG_* */
     ucc_rank_t        rank; /* Rank of a calling process in the TL/CL team. It is a uniq
                                process identifier within a team (not job) but it has the
                                property: it is always contig and in the range [0, team_size).*/

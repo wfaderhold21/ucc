@@ -247,6 +247,7 @@ static ucc_status_t ucc_team_create_service_team(ucc_context_t *context,
         b_params.scope =
             UCC_TEAM_SCOPE_CORE; // CORE scope id - never overlaps with CL slots
         b_params.scope_id = 0;
+        b_params.flags    = 0;
         b_params.id       = 0;
         b_params.team     = team;
         b_params.map.type = UCC_EP_MAP_FULL;

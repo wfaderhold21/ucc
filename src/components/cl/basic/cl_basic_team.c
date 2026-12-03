@@ -41,6 +41,7 @@ UCC_CLASS_INIT_FUNC(ucc_cl_basic_team_t, ucc_base_context_t *cl_context,
         self->team_create_req->descs[i].ctx            = ctx->super.tl_ctxs[i];
         self->team_create_req->descs[i].param.scope    = ctx->super.scope;
         self->team_create_req->descs[i].param.scope_id = 0;
+        self->team_create_req->descs[i].param.flags    = 0;
     }
     self->team_create_req->n_teams = n_tl_ctxs;
 

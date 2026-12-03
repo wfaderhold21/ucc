@@ -311,10 +311,12 @@ static inline ucc_status_t ucc_task_subscribe_dep(ucc_coll_task_t *target,
 
 #define UCC_TASK_THREAD_MODE(_task) (UCC_TASK_CORE_CTX(_task)->thread_mode)
 
-/* Check if the task is part of a CL hier team */
-static inline int ucc_coll_task_is_cl_hier(const ucc_coll_task_t *task)
+/* Check if the task runs on a TL team that is a CL subgroup
+   (e.g. created by cl/hier) */
+static inline int ucc_coll_task_is_subgroup(const ucc_coll_task_t *task)
 {
-    return task && task->team && (task->team->params.scope == UCC_CL_HIER);
+    return task && task->team &&
+           (task->team->params.flags & UCC_BASE_TEAM_FLAG_SUBGROUP);
 }
 
 #endif
