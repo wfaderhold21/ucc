@@ -337,14 +337,19 @@ ucc_status_t ucc_init_version(unsigned api_major_version,
     }
 
     if (UCC_OK != (status = ucc_ec_init(&ec_params))) {
+        ucc_mc_finalize();
         return status;
     }
 
     if (UCC_OK != (status = ucc_sysinfo_init())) {
+        ucc_ec_finalize();
+        ucc_mc_finalize();
         return status;
     }
 
     if (UCC_OK != (status = ucc_sysinfo_get_host_info(&ucc_local_host))) {
+        ucc_ec_finalize();
+        ucc_mc_finalize();
         return status;
     }
 
@@ -363,6 +368,8 @@ ucc_status_t ucc_init_version(unsigned api_major_version,
     if (!lib) {
         ucc_error("failed to allocate %zd bytes for lib_info",
                   sizeof(ucc_lib_info_t));
+        ucc_ec_finalize();
+        ucc_mc_finalize();
         return UCC_ERR_NO_MEMORY;
     }
     lib->full_prefix = strdup(config->full_prefix);
@@ -399,6 +406,8 @@ ucc_status_t ucc_init_version(unsigned api_major_version,
     *lib_p = lib;
     return UCC_OK;
 error:
+    ucc_ec_finalize();
+    ucc_mc_finalize();
     ucc_free(lib);
     return status;
 }
