@@ -9,7 +9,6 @@
 
 #include "config.h"
 #include "ucc/api/ucc.h"
-#include "components/cl/ucc_cl_type.h"
 #include "utils/ucc_parser.h"
 #include "utils/ucc_mpool.h"
 
@@ -19,11 +18,8 @@ typedef struct ucc_cl_lib_attr ucc_cl_lib_attr_t;
 typedef struct ucc_tl_iface    ucc_tl_iface_t;
 
 typedef struct ucc_lib_config {
-    char                    *full_prefix;
-    struct {
-        ucc_cl_type_t *types;
-        unsigned       count;
-    } cls;
+    char                     *full_prefix;
+    ucc_config_names_array_t  cls;
 } ucc_lib_config_t;
 
 typedef struct ucc_lib_info {

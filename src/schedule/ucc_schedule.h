@@ -15,7 +15,6 @@
 #include "components/base/ucc_base_iface.h"
 #include "components/ec/ucc_ec.h"
 #include "components/mc/ucc_mc.h"
-#include "components/cl/ucc_cl_type.h"
 
 #define MAX_LISTENERS 4
 

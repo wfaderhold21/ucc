@@ -90,7 +90,6 @@ noinst_HEADERS =                       \
 	components/base/ucc_base_iface.h   \
 	components/cl/ucc_cl.h             \
 	components/cl/ucc_cl_log.h         \
-	components/cl/ucc_cl_type.h        \
 	components/tl/ucc_tl.h             \
 	components/tl/ucc_tl_log.h         \
 	components/mc/ucc_mc.h             \
