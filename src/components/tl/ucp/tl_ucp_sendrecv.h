@@ -32,6 +32,9 @@
         ucc_assert((_tag) <= UCC_TL_UCP_MAX_TAG);                              \
         ucc_assert((_src) <= UCC_TL_UCP_MAX_SENDER);                           \
         ucc_assert((_id) <= UCC_TL_UCP_MAX_ID);                                \
+        ucc_assert((uint64_t)(_scope) <= UCC_MASK(UCC_TL_UCP_SCOPE_BITS));     \
+        ucc_assert((uint64_t)(_scope_id) <=                                    \
+                   UCC_MASK(UCC_TL_UCP_SCOPE_ID_BITS));                        \
         (_ucp_tag_mask) = (uint64_t)(-1);                                      \
         (_ucp_tag) =                                                           \
             UCC_TL_UCP_MAKE_TAG((_user_tag), (_tag), (_src), (_id),            \
