@@ -2,6 +2,7 @@
 # Copyright (c) 2020, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 #
 
+if CL_BASIC_ENABLED
 sources =              \
 	cl_basic.h         \
 	cl_basic.c         \
@@ -18,3 +19,5 @@ libucc_cl_basic_la_LDFLAGS  = -version-info $(SOVERSION) --as-needed
 libucc_cl_basic_la_LIBADD   = $(UCC_TOP_BUILDDIR)/src/libucc.la
 
 include $(top_srcdir)/config/module.am
+
+endif

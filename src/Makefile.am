@@ -3,9 +3,6 @@
 #
 # See file LICENSE for terms.
 
-cl_dirs = components/cl/basic \
-		  components/cl/hier
-
 mc_dirs = components/mc/cpu
 ec_dirs = components/ec/cpu
 topo_dirs =
@@ -14,10 +11,6 @@ if HAVE_CUDA
 mc_dirs += components/mc/cuda
 ec_dirs += components/ec/cuda
 topo_dirs += components/topo/cuda
-endif
-
-if HAVE_DOCA_UROM
-cl_dirs += components/cl/doca_urom
 endif
 
 if HAVE_ROCM
@@ -29,9 +22,10 @@ if HAVE_IBVERBS
 topo_dirs += components/topo/ib
 endif
 
-SUBDIRS = . $(cl_dirs) $(mc_dirs) $(ec_dirs) $(topo_dirs)
+SUBDIRS = . $(mc_dirs) $(ec_dirs) $(topo_dirs)
 
 include components/tl/makefile.am
+include components/cl/makefile.am
 
 lib_LTLIBRARIES  = libucc.la
 noinst_LIBRARIES =
